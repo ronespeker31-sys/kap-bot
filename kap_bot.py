@@ -1,0 +1,115 @@
+import json
+import os
+from pathlib import Path
+from urllib.parse import urljoin
+import requests
+from bs4 import BeautifulSoup
+
+SEEN_FILE = Path("seen_ids.json")
+KAP_URL = "https://www.kap.org.tr/tr/BildirimSorgu"
+
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+}
+
+
+def load_seen_ids() -> set[str]:
+    if not SEEN_FILE.exists():
+        return set()
+    try:
+        data = json.loads(SEEN_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return {str(item) for item in data}
+    except (OSError, json.JSONDecodeError):
+        pass
+    return set()
+
+
+def save_seen_ids(seen_ids: set[str]) -> None:
+    trimmed = sorted(seen_ids)[-2000:]
+    SEEN_FILE.write_text(
+        json.dumps(trimmed, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def fetch_disclosures() -> list[dict[str, str]]:
+    resp = requests.get(KAP_URL, headers=HEADERS, timeout=25)
+    resp.raise_for_status()
+
+    soup = BeautifulSoup(resp.text, "html.parser")
+    items: list[dict[str, str]] = []
+    seen_in_run: set[str] = set()
+
+    for link in soup.find_all("a", href=True):
+        href = link["href"].strip()
+        if "/Bildirim/" not in href:
+            continue
+
+        full_url = urljoin(KAP_URL, href)
+        disclosure_id = full_url.rstrip("/").split("/")[-1]
+        if not disclosure_id or disclosure_id in seen_in_run:
+            continue
+
+        title = " ".join(link.get_text(" ", strip=True).split())
+        if len(title) < 4:
+            continue
+
+        seen_in_run.add(disclosure_id)
+        items.append({
+            "id": disclosure_id,
+            "title": title,
+            "url": full_url,
+        })
+
+    return items
+
+
+def send_telegram_message(token: str, chat_id: str, text: str) -> None:
+    api_url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = {
+        "chat_id": chat_id,
+        "text": text[:4096],
+        "disable_web_page_preview": False,
+    }
+    resp = requests.post(api_url, json=payload, timeout=20)
+    resp.raise_for_status()
+
+
+def main() -> None:
+    token = os.environ.get("TELEGRAM_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        raise RuntimeError("TELEGRAM_TOKEN veya TELEGRAM_CHAT_ID ortam degiskeni eksik.")
+
+    seen_ids = load_seen_ids()
+    first_run = not SEEN_FILE.exists()
+    disclosures = fetch_disclosures()
+
+    new_items = [item for item in disclosures if item["id"] not in seen_ids]
+
+    if first_run:
+        for item in disclosures:
+            seen_ids.add(item["id"])
+        save_seen_ids(seen_ids)
+        print(f"Ilk calistirma: {len(seen_ids)} bildirim kaydedildi.")
+        return
+
+    sent_count = 0
+    for item in reversed(new_items):
+        msg = f"Yeni KAP Bildirimi\n\n{item['title']}\n{item['url']}"
+        send_telegram_message(token, chat_id, msg)
+        seen_ids.add(item["id"])
+        sent_count += 1
+
+    save_seen_ids(seen_ids)
+    print(f"Gonderilen yeni bildirim sayisi: {sent_count}")
+
+
+if __name__ == "__main__":
+    main()
