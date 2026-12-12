@@ -60,10 +60,10 @@ def fetch_rendered_pages(urls: list[str]) -> list[tuple[str, str]]:
                 page.goto(url, wait_until="domcontentloaded", timeout=60000)
                 page.wait_for_timeout(4000)
                 html = page.content()
-                print(f"{url} -> yuklendi, boyut: {len(html)} karakter")
+                print(url + " -> yuklendi, boyut: " + str(len(html)) + " karakter")
                 pages_html.append((url, html))
             except Exception as exc:
-                print(f"{url} -> yukleme hatasi: {exc}")
+                print(url + " -> yukleme hatasi: " + str(exc))
                 try:
                     partial_html = page.content()
                     if partial_html:
@@ -96,7 +96,7 @@ def extract_disclosures(pages_html: list[tuple[str, str]]) -> dict[str, dict[str
             if disc_id not in found or (title and not found[disc_id]["title"]):
                 found[disc_id] = {
                     "id": disc_id,
-                    "title": title or f"KAP Bildirimi #{disc_id}",
+                    "title": title or ("KAP Bildirimi #" + disc_id),
                     "url": full_url,
                 }
 
@@ -104,7 +104,7 @@ def extract_disclosures(pages_html: list[tuple[str, str]]) -> dict[str, dict[str
 
 
 def send_telegram_message(token: str, chat_id: str, text: str) -> bool:
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    url = "https://api.telegram.org/bot" + token + "/sendMessage"
     payload = {
         "chat_id": chat_id,
         "text": text,
@@ -112,10 +112,10 @@ def send_telegram_message(token: str, chat_id: str, text: str) -> bool:
     }
     try:
         resp = requests.post(url, json=payload, timeout=20)
-        print(f"Telegram yaniti [{resp.status_code}]: {resp.text}")
+        print("Telegram yaniti [" + str(resp.status_code) + "]: " + resp.text)
         return resp.ok
     except Exception as exc:
-        print(f"Telegram gonderim hatasi: {exc}")
+        print("Telegram gonderim hatasi: " + str(exc))
         return False
 
 
@@ -128,7 +128,7 @@ def main() -> None:
 
     pages_html = fetch_rendered_pages(KAP_URLS)
     disclosures = extract_disclosures(pages_html)
-    print(f"Bulunan bildirim sayisi: {len(disclosures)}")
+    print("Bulunan bildirim sayisi: " + str(len(disclosures)))
 
     if not disclosures:
         print("Gonderilen yeni bildirim sayisi: 0")
@@ -137,7 +137,7 @@ def main() -> None:
     if first_run:
         seen_ids.update(disclosures.keys())
         save_seen_ids(seen_ids)
-        print(f"Ilk calistirma: {len(disclosures)} bildirimi kaydedildi.")
+        print("Ilk calistirma: " + str(len(disclosures)) + " bildirimi kaydedildi.")
         return
 
     new_items = [
@@ -148,7 +148,24 @@ def main() -> None:
     sent_count = 0
     for item in new_items:
         msg = (
-            "📢 Yeni KAP Bildirimi\n"
-            f"No: {item['id']}\n"
-            f"Baslik: {item['title']}\n"
-            f"Bag
+            "Yeni KAP Bildirimi\n"
+            + "No: " + item["id"] + "\n"
+            + "Baslik: " + item["title"] + "\n"
+            + "Baglanti: " + item["url"]
+        )
+        if token and chat_id:
+            if send_telegram_message(token, chat_id, msg):
+                sent_count += 1
+                seen_ids.add(item["id"])
+        else:
+            print("TELEGRAM_TOKEN veya TELEGRAM_CHAT_ID eksik.")
+            seen_ids.add(item["id"])
+
+    if new_items:
+        save_seen_ids(seen_ids)
+
+    print("Gonderilen yeni bildirim sayisi: " + str(sent_count))
+
+
+if __name__ == "__main__":
+    main()
