@@ -6,7 +6,10 @@ import requests
 from bs4 import BeautifulSoup
 
 SEEN_FILE = Path("seen_ids.json")
-KAP_URL = "https://www.kap.org.tr/tr/BildirimSorgu"
+KAP_URLS = [
+    "https://www.kap.org.tr/tr",
+    "https://www.kap.org.tr/tr/bildirim-sorgu",
+]
 
 HEADERS = {
     "User-Agent": (
@@ -39,33 +42,44 @@ def save_seen_ids(seen_ids: set[str]) -> None:
 
 
 def fetch_disclosures() -> list[dict[str, str]]:
-    resp = requests.get(KAP_URL, headers=HEADERS, timeout=25)
-    resp.raise_for_status()
-
-    soup = BeautifulSoup(resp.text, "html.parser")
     items: list[dict[str, str]] = []
     seen_in_run: set[str] = set()
+    any_success = False
 
-    for link in soup.find_all("a", href=True):
-        href = link["href"].strip()
-        if "/Bildirim/" not in href:
-            continue
+    for base_url in KAP_URLS:
+        try:
+            resp = requests.get(base_url, headers=HEADERS, timeout=25)
+            resp.raise_for_status()
+            any_success = True
+        except requests.HTTPError as exc:
+            if exc.response is not None and exc.response.status_code == 404:
+                continue
+            raise
 
-        full_url = urljoin(KAP_URL, href)
-        disclosure_id = full_url.rstrip("/").split("/")[-1]
-        if not disclosure_id or disclosure_id in seen_in_run:
-            continue
+        soup = BeautifulSoup(resp.text, "html.parser")
+        for link in soup.find_all("a", href=True):
+            href = link["href"].strip().lower()
+            if "/bildirim/" not in href and "/disclosure/" not in href:
+                continue
 
-        title = " ".join(link.get_text(" ", strip=True).split())
-        if len(title) < 4:
-            continue
+            full_url = urljoin(base_url, link["href"].strip())
+            disclosure_id = full_url.rstrip("/").split("/")[-1]
+            if not disclosure_id or disclosure_id in seen_in_run:
+                continue
 
-        seen_in_run.add(disclosure_id)
-        items.append({
-            "id": disclosure_id,
-            "title": title,
-            "url": full_url,
-        })
+            title = " ".join(link.get_text(" ", strip=True).split())
+            if len(title) < 4:
+                continue
+
+            seen_in_run.add(disclosure_id)
+            items.append({
+                "id": disclosure_id,
+                "title": title,
+                "url": full_url,
+            })
+
+    if not any_success:
+        raise RuntimeError("Gecerli bir KAP sayfa adresi yanit vermedi.")
 
     return items
 
