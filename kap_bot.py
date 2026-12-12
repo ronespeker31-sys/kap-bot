@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
+from playwright.sync_api import sync_playwright
 
 SEEN_FILE = Path("seen_ids.json")
 KAP_URLS = [
@@ -12,17 +13,10 @@ KAP_URLS = [
     "https://www.kap.org.tr/tr/bildirim-sorgu",
 ]
 
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/124.0.0.0 Safari/537.36"
-    ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
-}
-
-ID_PATTERN = re.compile(r"(?:/Bildirim/|/BildirimDetay/|/disclosure/)(\d{5,})", re.IGNORECASE)
+ID_PATTERN = re.compile(
+    r"(?:/Bildirim/|/BildirimDetay/|/disclosure/)(\d{5,})",
+    re.IGNORECASE,
+)
 FALLBACK_NUM_PATTERN = re.compile(r"/(\d{6,})(?:[/?#]|$)")
 
 
@@ -59,6 +53,25 @@ def extract_disclosure_id(href: str) -> str | None:
     return None
 
 
+def fetch_html_with_playwright(url: str) -> str:
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/124.0.0.0 Safari/537.36"
+            ),
+            locale="tr-TR",
+        )
+        page = context.new_page()
+        page.goto(url, wait_until="networkidle", timeout=45000)
+        page.wait_for_timeout(4000)
+        html = page.content()
+        browser.close()
+        return html
+
+
 def fetch_disclosures() -> list[dict[str, str]]:
     items: list[dict[str, str]] = []
     seen_in_run: set[str] = set()
@@ -66,15 +79,14 @@ def fetch_disclosures() -> list[dict[str, str]]:
 
     for base_url in KAP_URLS:
         try:
-            resp = requests.get(base_url, headers=HEADERS, timeout=25)
-            resp.raise_for_status()
+            html = fetch_html_with_playwright(base_url)
             any_success = True
-        except requests.HTTPError as exc:
-            if exc.response is not None and exc.response.status_code == 404:
-                continue
-            raise
+            print(f"{base_url} -> yuklendi, boyut: {len(html)} karakter")
+        except Exception as exc:
+            print(f"{base_url} -> yukleme hatasi: {exc}")
+            continue
 
-        soup = BeautifulSoup(resp.text, "html.parser")
+        soup = BeautifulSoup(html, "html.parser")
         for link in soup.find_all("a", href=True):
             raw_href = link["href"].strip()
             disclosure_id = extract_disclosure_id(raw_href)
@@ -94,7 +106,7 @@ def fetch_disclosures() -> list[dict[str, str]]:
             })
 
     if not any_success:
-        raise RuntimeError("Gecerli bir KAP sayfa adresi yanit vermedi.")
+        raise RuntimeError("Gecerli bir KAP sayfa adresi yuklenemedi.")
 
     return items
 
